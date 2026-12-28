@@ -47,5 +47,42 @@ test('Telegram с имитацией API — файл, сводка, детал�
  const run=(u,id='7')=>handle(u,send,dir,async()=>new Response(csv),id,null)
  assert.match(await run({message:{...message,document:{file_name:'x.csv',file_size:3000,file_id:'x'}}}),/192\s665/)
  assert.match(await run({callback_query:{message,data:'item:0'}}),/MUG-02/)
- assert.match(await run({message},'8'),/OWNER_ID/)
+ assert.match(await run({message},'8'),/ссылку-приглашение/)
+})
+test('Приглашение привязано к одному чату, а отчёты разделены',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'seller-review-'))
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const call=async(method,body)=>method==='getFile'?{file_path:'demo.csv'}:body.text
+ const run=(id,text,document)=>handle({message:{chat:{type:'private',id},text,document}},call,dir,async()=>new Response(csv),'7',null,'review_test')
+ await run(7,'/demo')
+ assert.match(await run(8,'/demo'),/ссылку-приглашение/)
+ assert.match(await run(8,'/start review_test'),/по правилам/)
+ assert.match(await run(9,'/start review_test'),/уже использовано/)
+ assert.match(await run(8,'last'),/Пока нет отчётов/)
+ assert.match(await run(8,undefined,{file_name:'demo.csv',file_size:3000,file_id:'demo'}),/Рекомендации по правилам/)
+ assert.match(await run(8,'item:0'),/MUG-02/)
+})
+test('Гость вызывает модель только кнопкой и получает сохранённый результат',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'seller-ai-'))
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const message={chat:{type:'private',id:8}}
+ let requests=0
+ const recommend=(report,key)=>advise(report,key,async (...args)=>{
+  if(args[0].endsWith('oauth'))requests++
+  return mock(JSON.stringify(Array.from({length:5},(_,id)=>({id,choice:0}))))(...args)
+ })
+ const call=async(method,body)=>method==='sendMessage'?body:undefined
+ const run=update=>handle(update,call,dir,fetch,'7','test','review_test',recommend)
+ await run({message:{...message,text:'/start review_test'}})
+ const first=await run({message:{...message,text:'/demo'}})
+ assert.equal(requests,0)
+ assert.equal(first.reply_markup.inline_keyboard[0][0].text,'Получить рекомендации AI')
+ assert.match(first.text,/сигналы до 5 товаров/)
+ const callback={callback_query:{data:first.reply_markup.inline_keyboard[0][0].callback_data,message}}
+ assert.match((await run(callback)).text,/GigaChat выбрал/)
+ assert.match((await run(callback)).text,/GigaChat выбрал/)
+ assert.equal(requests,1)
+ await run({message:{...message,text:'/demo'}})
+ assert.match((await run(callback)).text,/предыдущей сводке/)
+ assert.equal(requests,1)
 })
