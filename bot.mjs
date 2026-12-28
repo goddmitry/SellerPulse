@@ -6,11 +6,29 @@ import {randomUUID} from 'node:crypto'
 const demo=readFileSync(new URL('./demo.csv',import.meta.url),'utf8')
 const {TELEGRAM_BOT_TOKEN:token,GIGACHAT_KEY:key,OWNER_ID:owner,REVIEW_INVITE:invite}=process.env
 const home=[[{text:'Посмотреть демо',callback_data:'demo'},{text:'Последняя сводка',callback_data:'last'}]]
+export async function retrySend(send, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+ for(let attempt=0;;attempt++){
+  try{return await send()}catch(error){
+   if(!error.retryDelay||attempt>=2)throw error
+   await wait(error.retryDelay)
+  }
+ }
+}
 async function api(method,body){
- const res=await fetch('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(40000)})
- const data=await res.json()
- if(!data.ok)throw Error('Telegram '+data.error_code)
- return data.result
+ const request=async()=>{
+  let res
+  try{
+   res=await fetch('https://api.telegram.org/bot'+token+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(method==='getUpdates'?40000:12000)})
+  }catch{
+   throw Object.assign(Error('Telegram: ошибка соединения'),{retryDelay:1000})
+  }
+  const data=await res.json().catch(()=>null)
+  if(data?.ok)return data.result
+  const status=data?.error_code||res.status
+  const retryDelay=status===429?Math.min(30000,Math.max(1000,(data?.parameters?.retry_after||1)*1000)):status>=500?1000:0
+  throw Object.assign(Error('Telegram '+status),{retryDelay})
+ }
+ return method==='sendMessage'?retrySend(request):request()
 }
 export async function handle(update,call=api,folder='reports',download=fetch,allowed=owner,aiKey=key,reviewInvite=invite,recommend=advise){
  const cb=update.callback_query,m=cb?.message||update.message
@@ -36,6 +54,7 @@ export async function handle(update,call=api,folder='reports',download=fetch,all
  }
  const path=folder+'/'+id+'.json'
  const wantsAi=cmd?.startsWith('review-ai:')
+ const wantsItem=cmd?.startsWith('item:')
  let r
  if(cmd==='demo'||cmd==='/demo'||m.document){
   let csv=demo
@@ -52,9 +71,14 @@ export async function handle(update,call=api,folder='reports',download=fetch,all
   await recommend(r,isOwner?aiKey:null)
   mkdirSync(folder,{recursive:true})
   writeFileSync(path,JSON.stringify(r,null,2))
- }else if(cmd==='last'||wantsAi||cmd?.startsWith('item:')){
+ }else if(cmd==='last'||wantsAi||wantsItem){
   if(!existsSync(path))return send('Пока нет отчётов. Попробуйте демо.')
   r=JSON.parse(readFileSync(path,'utf8'))
+  if(!r.reviewId){
+   r.reviewId=randomUUID()
+   writeFileSync(path,JSON.stringify(r,null,2))
+  }
+  if(wantsItem&&cmd.split(':')[1]!==r.reviewId)return send('Эта кнопка относится к предыдущей сводке. Откройте последнюю сводку.')
   if(wantsAi&&cmd!=='review-ai:'+r.reviewId)return send('Эта кнопка относится к предыдущей сводке. Откройте последнюю сводку.')
   if(wantsAi&&!isOwner&&aiKey&&r.items.some(x=>x.level)&&!r.mode.startsWith('GigaChat ')){
    const now=Date.now()
@@ -65,9 +89,10 @@ export async function handle(update,call=api,folder='reports',download=fetch,all
    writeFileSync(path,JSON.stringify(r,null,2))
   }
  }else return send('SellerPulse · отправьте учебный CSV в UTF-8 по образцу demo.csv или выберите демо. '+(isOwner?'При подключённом AI обезличенные сигналы отправляются в GigaChat.':'Первую сводку бот формирует по правилам. AI можно запросить отдельной кнопкой.'))
- const i=cmd?.startsWith('item:')?Number(cmd.slice(5)):-1
- if(r.items[i])return send(detail(r.items[i]),[[{text:'‹ Сводка',callback_data:'last'},...(r.items[i+1]?[{text:'Следующий ›',callback_data:'item:'+(i+1)}]:[])]])
- const buttons=r.items.slice(0,5).map((x,i)=>[{text:'Подробнее · '+x.sku,callback_data:'item:'+i}])
+ const itemButton=index=>'item:'+r.reviewId+':'+index
+ const i=wantsItem?Number(cmd.split(':')[2]):-1
+ if(r.items[i])return send(detail(r.items[i]),[[{text:'‹ Сводка',callback_data:'last'},...(r.items[i+1]?[{text:'Следующий ›',callback_data:itemButton(i+1)}]:[])]])
+ const buttons=r.items.slice(0,5).map((x,i)=>[{text:'Подробнее · '+x.sku,callback_data:itemButton(i)}])
  const canRequestAi=!isOwner&&aiKey&&r.reviewId&&r.items.some(x=>x.level)&&!r.mode.startsWith('GigaChat ')
  if(canRequestAi)buttons.unshift([{text:'Получить рекомендации AI',callback_data:'review-ai:'+r.reviewId}])
  const notice=canRequestAi?'\n\nПо кнопке рассчитанные сигналы до 5 товаров будут отправлены в GigaChat. CSV и артикулы останутся у бота.':''

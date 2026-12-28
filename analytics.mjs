@@ -51,13 +51,16 @@ export function analyze(csv){
   const signals=[]
   function add(code,label,priority=1){signals.push({code,label,priority})}
   if(!r.stock)add('zero','Нет остатка',2)
-  if(cover!==null && (cover<3||cover<r.lead_days)){
+  const stockForPeriod=r.stock*dates.length
+  if(cover!==null && (stockForPeriod<3*total||stockForPeriod<r.lead_days*total)){
    const risk=Math.max(0,r.lead_days*avg-r.stock)*history.reduce((s,x)=>s+x.revenue,0)/total
    add('urgent','Запас на '+daysText(cover)+', поставка через '+daysText(r.lead_days)+(risk?' · под риском до '+money(risk):''),2)
-  }else if(cover!==null&&cover<7)add('low','Запас на '+daysText(cover))
+  }else if(cover!==null&&stockForPeriod<7*total)add('low','Запас на '+daysText(cover))
   if(!r.revenue&&r.ads)add('empty','Реклама '+money(r.ads)+' без выручки',2)
   if(margin<0)add('loss','Маржа после рекламы '+money(margin),2)
-  if(drr>15)add('ads','ДРР '+drr.toFixed(1)+'%')
+  if(drr!==null&&Math.round(r.ads*100)*100>Math.round(r.revenue*100)*15){
+   add('ads','ДРР '+drr.toFixed(1)+'%')
+  }
   if(base&&r.orders<base*.7)add('drop','Заказы −'+Math.round(100*(1-r.orders/base))+'% к среднему прошлых дней')
   signals.sort((a,b)=>b.priority-a.priority)
   revenue+=r.revenue; ads+=r.ads; orders+=r.orders
